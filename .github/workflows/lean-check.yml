@@ -1,0 +1,103 @@
+name: Lean 4 Remote CPU Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_file:
+        description: 'Relative path under targets/ (e.g. reductions/Foo.lean), or blank for all files in targets/'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    paths:
+      - 'targets/**'
+      - '.github/workflows/lean-check.yml'
+
+jobs:
+  lean-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout runner repo
+        uses: actions/checkout@v4
+
+      - name: Sparse checkout Left to Solve checker (tools + data)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/lefttosolve2/open-math-agents.git oma
+          git -C oma sparse-checkout set tools data
+
+      - name: Clone pinned formal-conjectures
+        id: fc
+        run: |
+          set -euo pipefail
+          UPSTREAM_COMMIT=$(python3 -c "import json; print(json.load(open('oma/data/catalog.json'))['meta']['upstreamCommit'])")
+          echo "commit=$UPSTREAM_COMMIT" >> "$GITHUB_OUTPUT"
+          mkdir -p oma/.oma
+          git clone --filter=blob:none https://github.com/google-deepmind/formal-conjectures.git oma/.oma/formal-conjectures
+          git -C oma/.oma/formal-conjectures checkout "$UPSTREAM_COMMIT"
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Restore elan & Mathlib cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            oma/.oma/formal-conjectures/.lake/packages
+            oma/.oma/formal-conjectures/.lake/build
+          key: lean-fc-${{ steps.fc.outputs.commit }}
+          restore-keys: |
+            lean-fc-
+
+      - name: Fetch Mathlib prebuilt oleans (if needed)
+        run: |
+          set -euo pipefail
+          cd oma/.oma/formal-conjectures
+          lake exe cache get || true
+
+      - name: Run Left to Solve lint & Lean 4 kernel check
+        run: |
+          set -euo pipefail
+          TARGET="${{ github.event.inputs.target_file }}"
+          if [ -n "$TARGET" ]; then
+            FILES=("$TARGET")
+          else
+            mapfile -t FILES < <(cd targets && find . -type f -name '*.lean' | sed 's|^\./||' | sort)
+          fi
+
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No .lean target files found."
+            exit 0
+          fi
+
+          mkdir -p verdicts
+          for rel in "${FILES[@]}"; do
+            echo "================ CHECKING: $rel ================"
+            mkdir -p "oma/$(dirname "$rel")"
+            cp "targets/$rel" "oma/$rel"
+            (
+              cd oma
+              python3 -I tools/lint.py "$rel" data/catalog.json
+              tools/check.sh "$rel" "../verdicts/$(basename "$rel").verdict.json"
+            )
+            echo "=== VERDICT ($rel) ==="
+            cat "verdicts/$(basename "$rel").verdict.json"
+            echo ""
+          done
+
+      - name: Upload verdicts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-verdicts
+          path: verdicts/
+          if-no-files-found: ignore

@@ -461,10 +461,10 @@ def close (ix : Index) (clauseAt : Nat → Option Clause) : Nat → Clause → O
           match Nat.beq known.1 next.1, Nat.beq known.2 next.2 with
           | true, true => false
           | true, false =>
-            let v := loneVariable (Nat.xor known.2 next.2)
+            let v := topBit ix.variableLog (Nat.xor known.2 next.2) 0
             close ix clauseAt fuel next (s.assign (ix.occurrences v) false)
           | false, _ =>
-            let v := loneVariable (Nat.xor known.1 next.1)
+            let v := topBit ix.variableLog (Nat.xor known.1 next.1) 0
             close ix clauseAt fuel next (s.assign (ix.occurrences v) true)
 
 private theorem close_sound (ix : Index) (clauseAt : Nat → Option Clause)
@@ -3683,4 +3683,5 @@ theorem cube_closed : H1 := by
 
 end RamseyCubeCopy
 
+set_option maxRecDepth 2000000 in
 theorem OMA.solution : OMA.R_RamseyNumbers_ramsey_number_four_five_R1_H1_R1_H2_R1_H4_R1_H2_R1.H1 := RamseyCubeCopy.cube_closed

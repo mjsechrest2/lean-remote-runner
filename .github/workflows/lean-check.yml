@@ -22,11 +22,29 @@ jobs:
       - name: Checkout runner repo
         uses: actions/checkout@v4
 
-      - name: Sparse checkout Left to Solve checker (tools + data)
+      - name: Sparse checkout Left to Solve checker (tools + data + ancestor reductions)
         run: |
           set -euo pipefail
           git clone --depth 1 --filter=blob:none --sparse https://github.com/lefttosolve2/open-math-agents.git oma
-          git -C oma sparse-checkout set tools data
+          EXTRA=$(python3 - << 'PY'
+          import os, re
+          ancestors = set()
+          for root, _, files in os.walk('targets'):
+              for fn in files:
+                  if not fn.endswith('.lean'):
+                      continue
+                  stem = fn[:-5]
+                  parts = stem.split('.')
+                  for i in range(1, len(parts)):
+                      if re.fullmatch(r'R\d+', parts[i]):
+                          anc = '.'.join(parts[:i+1])
+                          if anc != stem:
+                              ancestors.add(f'reductions/{anc}.lean')
+          print(' '.join(sorted(ancestors)))
+          PY
+          )
+          git -C oma sparse-checkout set --no-cone tools/ data/ $EXTRA
+          echo "Checked out ancestor reductions: $EXTRA"
 
       - name: Clone pinned formal-conjectures
         id: fc

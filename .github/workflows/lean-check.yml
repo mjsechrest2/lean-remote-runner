@@ -38,17 +38,9 @@ jobs:
           git clone --filter=blob:none https://github.com/google-deepmind/formal-conjectures.git oma/.oma/formal-conjectures
           git -C oma/.oma/formal-conjectures checkout "$UPSTREAM_COMMIT"
 
-      - name: Install elan
-        run: |
-          set -euo pipefail
-          if ! command -v elan >/dev/null 2>&1; then
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
-            sh /tmp/elan-init.sh -y --default-toolchain none
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
       - name: Restore elan & Mathlib cache
-        uses: actions/cache@v4
+        id: cache-restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.elan
@@ -57,6 +49,15 @@ jobs:
           key: lean-fc-${{ steps.fc.outputs.commit }}
           restore-keys: |
             lean-fc-
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Fetch Mathlib prebuilt oleans (if needed)
         run: |
@@ -80,19 +81,40 @@ jobs:
           fi
 
           mkdir -p verdicts
+          FAILED=0
           for rel in "${FILES[@]}"; do
             echo "================ CHECKING: $rel ================"
             mkdir -p "oma/$(dirname "$rel")"
             cp "targets/$rel" "oma/$rel"
+            VERDICT="../verdicts/$(basename "$rel").verdict.json"
+            set +e
             (
               cd oma
               python3 -I tools/lint.py "$rel" data/catalog.json
-              tools/check.sh "$rel" "../verdicts/$(basename "$rel").verdict.json"
+              tools/check.sh "$rel" "$VERDICT"
             )
-            echo "=== VERDICT ($rel) ==="
-            cat "verdicts/$(basename "$rel").verdict.json"
-            echo ""
+            RC=$?
+            set -e
+            if [ -f "verdicts/$(basename "$rel").verdict.json" ]; then
+              echo "=== VERDICT ($rel) ==="
+              cat "verdicts/$(basename "$rel").verdict.json"
+              echo ""
+            fi
+            if [ "$RC" -ne 0 ]; then
+              FAILED=1
+            fi
           done
+          exit "$FAILED"
+
+      - name: Save elan & Mathlib cache
+        if: always() && steps.cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.elan
+            oma/.oma/formal-conjectures/.lake/packages
+            oma/.oma/formal-conjectures/.lake/build
+          key: lean-fc-${{ steps.fc.outputs.commit }}
 
       - name: Upload verdicts
         if: always()
